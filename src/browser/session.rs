@@ -6,7 +6,7 @@ use headless_chrome::{Browser, Tab, protocol::cdp::types::Method};
 use serde::{Deserialize, Serialize};
 use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{
@@ -85,14 +85,25 @@ impl BrowserSession {
 
     /// Launch a new browser instance with the given options
     pub fn launch(options: LaunchOptions) -> Result<Self> {
+        Self::launch_with_proxy(options, None)
+    }
+
+    pub(crate) fn launch_with_proxy(
+        options: LaunchOptions,
+        proxy: Option<SocketAddr>,
+    ) -> Result<Self> {
         let resolved_browser = resolve_browser(&options)?;
         match resolved_browser {
-            ResolvedBrowser::Chrome(path) => Self::launch_chrome(options, path),
-            ResolvedBrowser::Lightpanda(path) => Self::launch_lightpanda(options, path),
+            ResolvedBrowser::Chrome(path) => Self::launch_chrome(options, path, proxy),
+            ResolvedBrowser::Lightpanda(path) => Self::launch_lightpanda(options, path, proxy),
         }
     }
 
-    fn launch_chrome(options: LaunchOptions, chrome_path: PathBuf) -> Result<Self> {
+    fn launch_chrome(
+        options: LaunchOptions,
+        chrome_path: PathBuf,
+        proxy: Option<SocketAddr>,
+    ) -> Result<Self> {
         let (chrome_user_data_dir, profile_dir) = if let Some(dir) = options.user_data_dir {
             (Some(dir), None)
         } else {
@@ -103,6 +114,21 @@ impl BrowserSession {
         };
 
         let mut launch_opts = headless_chrome::LaunchOptions::default();
+
+        let proxy_url = proxy.map(|addr| format!("socks5://{addr}"));
+        if let Some(url) = proxy_url.as_deref() {
+            launch_opts.proxy_server = Some(url);
+            launch_opts.args.extend(
+                [
+                    "--proxy-bypass-list=<-loopback>",
+                    "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
+                    "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+                    "--disable-quic",
+                    "--disable-http2",
+                ]
+                .map(OsStr::new),
+            );
+        }
 
         // Ignore default arguments to prevent detection by anti-bot services
         launch_opts
@@ -145,7 +171,11 @@ impl BrowserSession {
         })
     }
 
-    fn launch_lightpanda(options: LaunchOptions, lightpanda_path: PathBuf) -> Result<Self> {
+    fn launch_lightpanda(
+        options: LaunchOptions,
+        lightpanda_path: PathBuf,
+        proxy: Option<SocketAddr>,
+    ) -> Result<Self> {
         if !options.headless {
             return Err(BrowserError::LaunchFailed(
                 "LightPanda is headless-only; remove --headed or use --browser chrome".to_string(),
@@ -162,18 +192,25 @@ impl BrowserSession {
         let session_id = next_browser_session_id();
         let port = available_local_port()?;
         let port_arg = port.to_string();
-        let mut child = Command::new(&lightpanda_path)
-            .args([
-                "serve",
-                "--host",
-                "127.0.0.1",
-                "--port",
-                &port_arg,
-                "--log-level",
-                "info",
-                "--log-format",
-                "logfmt",
-            ])
+        let mut command = Command::new(&lightpanda_path);
+        command.args([
+            "serve",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            &port_arg,
+            "--log-level",
+            "info",
+            "--log-format",
+            "logfmt",
+        ]);
+        if let Some(addr) = proxy {
+            command
+                .args(["--http-proxy", &format!("socks5h://{addr}")])
+                .env_remove("no_proxy")
+                .env_remove("NO_PROXY");
+        }
+        let mut child = command
             .env("LIGHTPANDA_DISABLE_TELEMETRY", "true")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

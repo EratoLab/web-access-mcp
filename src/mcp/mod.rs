@@ -2,9 +2,14 @@
 //!
 //! This module provides rmcp-compatible tools by wrapping the existing tool implementations.
 
+mod browser_proxy;
 pub mod handler;
+mod outbound;
+#[cfg(all(test, feature = "mcp-server"))]
+mod policy_integration;
 mod retrieve_file;
 pub use handler::BrowserServer;
+pub use outbound::OutboundPolicy;
 
 use crate::tools::{self, Tool, ToolContext, ToolResult as InternalToolResult};
 use rmcp::{
@@ -29,34 +34,30 @@ fn convert_result(result: InternalToolResult) -> Result<CallToolResult, McpError
     }
 }
 
-/// Macro to register MCP tools by automatically generating wrapper functions
-macro_rules! register_mcp_tools {
-    ($($mcp_name:ident => $tool_type:ty, $description:expr);* $(;)?) => {
-        #[tool_router]
-        impl BrowserServer {
-            $(
-                #[tool(description = $description)]
-                fn $mcp_name(
-                    &self,
-                    params: Parameters<<$tool_type as Tool>::Params>,
-                ) -> Result<CallToolResult, McpError> {
-                    let result = self
-                        .with_session(|session| {
-                            let mut context = ToolContext::new(session);
-                            let tool = <$tool_type>::default();
-                            tool.execute_typed(params.0, &mut context)
-                                .map_err(|e| e.to_string())
-                        })
-                        .map_err(|e| McpError::internal_error(e, None))?;
-                    convert_result(result)
-                }
-            )*
-        }
-    };
-}
-
-// Register all MCP tools using the macro
-register_mcp_tools! {
-    // ---- Combined tool for slim profile ----
-    browser_get_page_as_markdown => tools::get_page_as_markdown::GetPageAsMarkdownTool, "Navigate to a URL and get the page content as markdown. This combines navigation and markdown extraction in a single tool.";
+#[tool_router]
+impl BrowserServer {
+    #[tool(
+        description = "Navigate to a URL and get the page content as markdown. This combines navigation and markdown extraction in a single tool."
+    )]
+    fn browser_get_page_as_markdown(
+        &self,
+        Parameters(mut params): Parameters<tools::get_page_as_markdown::GetPageAsMarkdownParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let url = url::Url::parse(&tools::utils::normalize_url(&params.url))
+            .map_err(|_| McpError::invalid_params("Invalid destination URL", None))?;
+        outbound::validate_url(&url).map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+        self.policy
+            .resolve_url(&url)
+            .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+        params.url = url.into();
+        let result = self
+            .with_session(|session| {
+                let mut context = ToolContext::new(session);
+                tools::get_page_as_markdown::GetPageAsMarkdownTool
+                    .execute_typed(params, &mut context)
+                    .map_err(|e| e.to_string())
+            })
+            .map_err(|e| McpError::internal_error(e, None))?;
+        convert_result(result)
+    }
 }

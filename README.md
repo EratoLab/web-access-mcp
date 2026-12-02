@@ -60,6 +60,20 @@ Pass a direct HTTP(S) download URL in the `url` argument. The server follows red
 
 The structured result contains the Base64 file bytes, filename, and MIME type. Erato uses the tool's output schema annotations to turn that result into a downloadable attachment. [Erato file output documentation](https://erato.chat/docs/features/mcp_servers#file-outputs)
 
+## Outbound access policy
+
+Both MCP tools allow public HTTP(S) destinations by default. The hostname allowlist starts empty and allowlist-only mode is off. Each connection uses an address from a checked lookup. If any address in the answer is denied, the entire lookup is rejected. The same rules apply to download redirects and browser network requests.
+
+| Outbound flag | Effect |
+| --- | --- |
+| `--allow-private-host HOST[:PORT]` | Allow this exact hostname to resolve to non-public addresses. A hostname alone covers ports 80 and 443. An explicit port covers only that port. Repeat for additional services. |
+| `--deny-cidr CIDR` | Block this IPv4 or IPv6 destination range, including for allowlisted names. Repeat for additional ranges. Use /32 or /128 for a single address. |
+| `--allowlist-only` | Require an allowlisted hostname and port even for public addresses. With an empty allowlist, all destinations are blocked. |
+
+For example, `--allowlist-only --allow-private-host reports.internal:8443 --allow-private-host assets.example.com:443` permits those two services. Subdomains and direct IP requests get their own policy decision.
+
+Public address space can include services protected by corporate routing or source-IP rules. Supply their ranges with `--deny-cidr`, or select `--allowlist-only` when the set of permitted services is known. The inbound HTTP transport option `--allowed-host` controls the Host header on connections to the MCP server.
+
 ## Command line flags
 
 | Flag | Default | Description |
