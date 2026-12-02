@@ -97,6 +97,18 @@ struct Cli {
     #[arg(long = "allowed-host", value_name = "HOST")]
     allowed_hosts: Vec<String>,
 
+    /// Permit this exact outbound hostname (default ports 80/443) or hostname:port. Repeatable.
+    #[arg(long = "allow-private-host", value_name = "HOST[:PORT]")]
+    allow_private_hosts: Vec<String>,
+
+    /// Deny this outbound IPv4 or IPv6 CIDR, including for allowlisted hosts. Repeatable.
+    #[arg(long = "deny-cidr", value_name = "CIDR")]
+    deny_cidrs: Vec<ipnet::IpNet>,
+
+    /// Permit only explicitly allowlisted outbound destinations.
+    #[arg(long)]
+    allowlist_only: bool,
+
     /// Skip Host header verification for HTTP transport.
     #[arg(long)]
     skip_host_header_verification: bool,
@@ -159,11 +171,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         info!("User data directory: {}", dir);
     }
 
+    let policy = browser_use::mcp::OutboundPolicy::new(
+        &cli.allow_private_hosts,
+        cli.deny_cidrs,
+        cli.allowlist_only,
+    )?;
     BrowserSession::validate_browser_binary(&options)
         .map_err(|e| format!("Browser binary validation failed: {e}"))?;
 
     let service = BrowserServer::with_options(options)
-        .map_err(|e| format!("Failed to create browser server: {e}"))?;
+        .map_err(|e| format!("Failed to create browser server: {e}"))?
+        .with_outbound_policy(policy);
     let service = if cli.enable_retrieve_file {
         service.with_file_retrieval()
     } else {

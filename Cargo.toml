@@ -22,6 +22,7 @@ mcp-handler = [
     "rmcp/server",
     "dep:base64",
     "dep:mime",
+    "dep:ipnet",
     "dep:percent-encoding",
     "dep:ureq",
     "dep:url",
@@ -54,6 +55,8 @@ tokio = { version = "1", features = [
     "sync",
     "net",
     "signal",
+    "io-util",
+    "time",
 ], optional = true }
 clap = { version = "4.5", features = ["derive"], optional = true }
 axum = { version = "0.8", optional = true }
@@ -63,6 +66,7 @@ env_logger = { version = "0.11", optional = true }
 html2md = "0.2"
 tempfile = "3"
 base64 = { version = "0.22", optional = true }
+ipnet = { version = "2", optional = true }
 mime = { version = "0.3", optional = true }
 percent-encoding = { version = "2.3", optional = true }
 ureq = { version = "2.12", optional = true }

@@ -1,6 +1,6 @@
 //! Direct HTTP downloads with Erato's MCP file output annotations.
 
-use super::BrowserServer;
+use super::{BrowserServer, OutboundPolicy, outbound::validate_url};
 use anyhow::{Context, Result, anyhow, bail};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use percent_encoding::percent_decode_str;
@@ -12,7 +12,10 @@ use rmcp::{
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::{io::Read, time::Duration};
+use std::{
+    io::Read,
+    time::{Duration, Instant},
+};
 use url::Url;
 
 const MAX_FILE_BYTES: u64 = 10 * 1024 * 1024;
@@ -25,7 +28,7 @@ struct RetrieveFileParams {
 }
 
 #[derive(Serialize, JsonSchema)]
-struct RetrievedFile {
+pub(super) struct RetrievedFile {
     #[schemars(extend("contentEncoding" = "base64", "chat.erato/file_content_field" = true))]
     data_base64: String,
     #[schemars(extend("chat.erato/file_name_field" = true))]
@@ -45,11 +48,7 @@ impl BrowserServer {
     ) -> Result<CallToolResult, McpError> {
         let url = Url::parse(params.url.trim())
             .ok()
-            .filter(|url| {
-                matches!(url.scheme(), "http" | "https")
-                    && url.username().is_empty()
-                    && url.password().is_none()
-            })
+            .filter(|url| validate_url(url).is_ok())
             .ok_or_else(|| {
                 McpError::invalid_params(
                     "Expected an absolute HTTP(S) URL without credentials",
@@ -57,7 +56,8 @@ impl BrowserServer {
                 )
             })?;
 
-        let download = tokio::task::spawn_blocking(move || download_file(&url))
+        let policy = self.policy.clone();
+        let download = tokio::task::spawn_blocking(move || download_file(url, &policy))
             .await
             .map_err(|err| {
                 McpError::internal_error(format!("Download task failed: {err}"), None)
@@ -74,16 +74,38 @@ impl BrowserServer {
     }
 }
 
-fn download_file(url: &Url) -> Result<RetrievedFile> {
-    let response = ureq::builder()
-        .timeout(DOWNLOAD_TIMEOUT)
-        .build()
-        .request_url("GET", url)
-        .call()
-        .map_err(|err| match err {
-            ureq::Error::Status(status, _) => anyhow!("Download failed with HTTP {status}"),
-            ureq::Error::Transport(err) => anyhow!("Download failed: {}", err.kind()),
-        })?;
+pub(super) fn download_file(mut url: Url, policy: &OutboundPolicy) -> Result<RetrievedFile> {
+    let deadline = Instant::now() + DOWNLOAD_TIMEOUT;
+    let mut redirects = 0;
+    let response = loop {
+        validate_url(&url)?;
+        let addresses = policy.resolve_url(&url)?;
+        let remaining = deadline
+            .checked_duration_since(Instant::now())
+            .context("Download timed out")?;
+        let response = ureq::builder()
+            .try_proxy_from_env(false)
+            .redirects(0)
+            .resolver(move |_: &str| Ok(addresses.clone()))
+            .timeout(remaining)
+            .build()
+            .request_url("GET", &url)
+            .call()
+            .map_err(|err| match err {
+                ureq::Error::Status(status, _) => anyhow!("Download failed with HTTP {status}"),
+                ureq::Error::Transport(err) => anyhow!("Download failed: {}", err.kind()),
+            })?;
+        if !matches!(response.status(), 301 | 302 | 303 | 307 | 308) {
+            break response;
+        }
+        anyhow::ensure!(redirects < 5, "Too many download redirects");
+        url = url.join(
+            response
+                .header("Location")
+                .context("Redirect missing Location")?,
+        )?;
+        redirects += 1;
+    };
 
     let status = response.status();
     if !(200..300).contains(&status) || matches!(status, 204..=206) {

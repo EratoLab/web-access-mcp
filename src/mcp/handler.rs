@@ -22,6 +22,7 @@ fn browser_session_lock() -> &'static Mutex<()> {
 #[derive(Clone)]
 pub struct BrowserServer {
     launch_options: crate::browser::LaunchOptions,
+    pub(super) policy: super::OutboundPolicy,
     tool_router: ToolRouter<Self>,
 }
 
@@ -35,8 +36,15 @@ impl BrowserServer {
     pub fn with_options(options: crate::browser::LaunchOptions) -> Result<Self, String> {
         Ok(Self {
             launch_options: options,
+            policy: Default::default(),
             tool_router: Self::tool_router(),
         })
+    }
+
+    /// Use the same outbound policy for page rendering and file downloads.
+    pub fn with_outbound_policy(mut self, policy: super::OutboundPolicy) -> Self {
+        self.policy = policy;
+        self
     }
 
     /// Enable the `retrieve_file` MCP tool for this server.
@@ -54,8 +62,11 @@ impl BrowserServer {
             .lock()
             .map_err(|_| "Failed to lock browser session launcher".to_string())?;
 
-        let session = BrowserSession::launch(self.launch_options.clone())
-            .map_err(|e| format!("Failed to launch browser: {}", e))?;
+        let proxy = super::browser_proxy::BrowserProxy::start(self.policy.clone())
+            .map_err(|e| e.to_string())?;
+        let session =
+            BrowserSession::launch_with_proxy(self.launch_options.clone(), Some(proxy.address))
+                .map_err(|e| format!("Failed to launch browser: {}", e))?;
         let result = f(&session);
         if let Err(e) = session.close() {
             debug!("Failed to close browser session cleanly: {}", e);
